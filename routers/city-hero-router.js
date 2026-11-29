@@ -13,6 +13,11 @@ router.get('/', async (req, res, next) => {
 router.get('/:id/history', adminMiddleware, async (req, res, next) => {
     try { res.set('Cache-Control', 'no-store').json(await service.history(req.params.id, req.query.before)) } catch (error) { next(error) }
 })
+router.put('/:id/visibility', adminMiddleware, (req, res, next) => {
+    express.json({ limit: '16kb' })(req, res, error => next(error ? ApiError.BadRequest('Invalid visibility JSON') : undefined))
+}, async (req, res, next) => {
+    try { res.json(await service.setVisibility(req.params.id, req.body)) } catch (error) { next(error) }
+})
 router.post('/:id/restore', adminMiddleware, express.json({ limit: '16kb' }), async (req, res, next) => {
     try { res.json(await service.restore(req.params.id, req.body)) } catch (error) { next(error) }
 })

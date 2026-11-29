@@ -65,6 +65,10 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
         const response = await fetch(`${base}/location/city-hero/${cityId}/restore`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ revision: current, targetRevision }) })
         return { status: response.status, body: await response.json() }
     }
+    const visibility = async (cityId, data, auth = token) => {
+        const response = await fetch(`${base}/location/city-hero/${cityId}/visibility`, { method: 'PUT', headers: { authorization: `Bearer ${auth}`, 'content-type': 'application/json' }, body: JSON.stringify(data) })
+        return { status: response.status, body: await response.json() }
+    }
     const metadata = { title: 'Fixture photo', author: 'Fixture author', author_url: 'https://example.test/author', source_page: 'https://example.test/photo', license: 'CC BY 4.0', license_url: 'https://creativecommons.org/licenses/by/4.0/', rights_note: 'Fixture permission' }
     const image = await sharp({ create: { width: 80, height: 60, channels: 3, background: 'red' } }).png().toBuffer()
     let revision, firstUrl
@@ -326,6 +330,105 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
         const candidateUrl = '/images/city-hero/' + after.find(file => !files.includes(file))
         assert.equal(await Version.countDocuments({ 'state.image_url': candidateUrl }), 0)
         assert.deepEqual((await request('GET')).body[id], current)
+    })
+
+    await t.test('visibility authorization, strict validation, pristine show and first-write CAS', async () => {
+        const fixture = await Location.create({ name: 'Visibility fixture', coordinates: [3, 4] })
+        const cityId = String(fixture._id)
+        assert.equal((await fetch(`${base}/location/city-hero/${cityId}/visibility`, { method: 'PUT' })).status, 401)
+        assert.equal((await visibility(cityId, { hidden: true, revision: null }, normal)).status, 401)
+        await User.updateOne({ _id: admin._id }, { $set: { roles: ['user'] } })
+        assert.equal((await visibility(cityId, { hidden: true, revision: null })).status, 401)
+        await User.updateOne({ _id: admin._id }, { $set: { roles: ['admin'] } })
+        for (const data of [null, [], true, 'text', {}, { hidden: true }, { hidden: 'true', revision: null }, { hidden: 1, revision: null }, { hidden: false, revision: 'bad' }, { hidden: false, revision: null, crop: {} }]) {
+            assert.equal((await visibility(cityId, data)).status, 400)
+        }
+        for (const body of ['{invalid', JSON.stringify({ hidden: true, revision: null, padding: 'x'.repeat(17000) })]) {
+            const response = await fetch(`${base}/location/city-hero/${cityId}/visibility`, { method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body })
+            assert.equal(response.status, 400)
+        }
+        assert.equal((await visibility('bad', { hidden: true, revision: null })).status, 400)
+        assert.equal((await visibility('a'.repeat(24), { hidden: true, revision: null })).status, 404)
+        assert.deepEqual(await visibility(cityId, { hidden: false, revision: null }), { status: 200, body: { revision: null } })
+        assert.equal(await Hero.countDocuments({ _id: cityId }), 0)
+        assert.equal(await Version.countDocuments({ cityId }), 0)
+        const results = await Promise.all([1, 2].map(() => visibility(cityId, { hidden: true, revision: null })))
+        assert.deepEqual(results.map(result => result.status).sort(), [200, 409])
+        const saved = results.find(result => result.status === 200).body
+        assert.equal(saved.hidden, true)
+        assert.equal(saved.deleted, true)
+        assert.deepEqual((await request('GET')).body[cityId], saved)
+        assert.equal((await history(cityId)).body.versions[0].action, 'hide')
+        const before = await history(cityId)
+        assert.deepEqual((await visibility(cityId, { hidden: true, revision: saved.revision })).body, saved)
+        assert.deepEqual(await history(cityId), before)
+        assert.equal(await Version.countDocuments({ cityId }), 0)
+        assert.equal((await visibility(cityId, { hidden: true, revision: null })).status, 409)
+        const shown = await visibility(cityId, { hidden: false, revision: saved.revision })
+        assert.deepEqual(shown.body, { deleted: true, revision: shown.body.revision })
+        const hiddenAgain = await visibility(cityId, { hidden: true, revision: shown.body.revision })
+        assert.deepEqual(hiddenAgain.body, { deleted: true, hidden: true, revision: hiddenAgain.body.revision })
+        assert.deepEqual((await history(cityId)).body.versions.map(entry => entry.action), ['hide', 'show', 'hide', 'original'])
+    })
+    await t.test('visibility preserves full state; file/edit/reset preserve hidden and restore snapshot visibility', async () => {
+        const fixture = await Location.create({ name: 'Visibility lifecycle fixture', coordinates: [3, 4] })
+        const cityId = String(fixture._id)
+        const uploaded = await request('POST', { revision: null, ...metadata, crop: { x: 12, y: 34, zoom: 2 }, mobile_crop: { x: 56, y: 78 } }, { id: cityId, image })
+        assert.equal(uploaded.status, 200)
+        const files = await fs.readdir(service.storageDir)
+        const hidden = await visibility(cityId, { hidden: true, revision: uploaded.body.revision })
+        assert.deepEqual(hidden.body, { ...uploaded.body, hidden: true, revision: hidden.body.revision })
+        assert.deepEqual(await fs.readdir(service.storageDir), files)
+        const raced = await Promise.all([1, 2].map(() => visibility(cityId, { hidden: false, revision: hidden.body.revision })))
+        assert.deepEqual(raced.map(result => result.status).sort(), [200, 409])
+        const shown = raced.find(result => result.status === 200).body
+        assert.deepEqual(shown, { ...uploaded.body, revision: shown.revision })
+        const before = await history(cityId)
+        assert.equal(before.body.versions[0].action, 'show')
+        assert.deepEqual((await visibility(cityId, { hidden: false, revision: shown.revision })).body, shown)
+        assert.deepEqual(await history(cityId), before)
+        const rehidden = await visibility(cityId, { hidden: true, revision: shown.revision })
+        const edited = await request('POST', { revision: rehidden.body.revision, crop: { x: 9, y: 10 } }, { id: cityId })
+        assert.equal(edited.body.hidden, true)
+        assert.equal(edited.body.image_url, uploaded.body.image_url)
+        const replaced = await request('POST', { revision: edited.body.revision, ...metadata }, { id: cityId, image })
+        assert.equal(replaced.body.hidden, true)
+        assert.notEqual(replaced.body.image_url, uploaded.body.image_url)
+        const reset = await request('DELETE', { revision: replaced.body.revision }, { id: cityId })
+        assert.deepEqual(reset.body, { deleted: true, hidden: true, revision: reset.body.revision })
+        const recreated = await request('POST', { revision: reset.body.revision, crop: { x: 11, y: 22 } }, { id: cityId })
+        assert.equal(recreated.body.hidden, true)
+        assert.equal(recreated.body.deleted, undefined)
+        const shownSnapshot = await restore(uploaded.body.revision, recreated.body.revision, cityId)
+        assert.deepEqual(shownSnapshot.body, { ...uploaded.body, revision: shownSnapshot.body.revision })
+        const hiddenSnapshot = await restore(hidden.body.revision, shownSnapshot.body.revision, cityId)
+        assert.deepEqual(hiddenSnapshot.body, { ...hidden.body, revision: hiddenSnapshot.body.revision })
+        const resetAgain = await request('DELETE', { revision: hiddenSnapshot.body.revision }, { id: cityId })
+        const shownTombstone = await visibility(cityId, { hidden: false, revision: resetAgain.body.revision })
+        assert.deepEqual(shownTombstone.body, { deleted: true, revision: shownTombstone.body.revision })
+        const hiddenTombstone = await visibility(cityId, { hidden: true, revision: shownTombstone.body.revision })
+        assert.deepEqual(hiddenTombstone.body, { deleted: true, hidden: true, revision: hiddenTombstone.body.revision })
+        assert.equal((await visibility(cityId, { hidden: false, revision: null })).status, 409)
+        const original = await restore('original', hiddenTombstone.body.revision, cityId)
+        assert.deepEqual(original.body, { deleted: true, revision: original.body.revision })
+        assert.equal((await fetch(base + uploaded.body.image_url)).status, 200)
+    })
+    await t.test('visibility lost acknowledgement recovers successful state without duplicate version', async () => {
+        const fixture = await Location.create({ name: 'Visibility acknowledgement fixture', coordinates: [3, 4] })
+        const cityId = String(fixture._id)
+        const hidden = await visibility(cityId, { hidden: true, revision: null })
+        const originalUpdate = Hero.findOneAndUpdate
+        Hero.findOneAndUpdate = (...args) => ({ lean: async () => {
+            await originalUpdate.apply(Hero, args).lean()
+            throw new Error('fixture: visibility committed, acknowledgement lost')
+        } })
+        let shown
+        try { shown = await visibility(cityId, { hidden: false, revision: hidden.body.revision }) }
+        finally { Hero.findOneAndUpdate = originalUpdate }
+        assert.equal(shown.status, 200)
+        assert.equal(shown.body.hidden, undefined)
+        assert.deepEqual((await request('GET')).body[cityId], shown.body)
+        assert.deepEqual((await history(cityId)).body.versions.map(entry => entry.action), ['show', 'hide', 'original'])
     })
 
 })
