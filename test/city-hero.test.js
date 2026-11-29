@@ -17,6 +17,8 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
     await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve))
     const port = probe.address().port
     await new Promise(resolve => probe.close(resolve))
+    process.env.NODE_ENV = 'test'
+    process.env.CITY_HERO_STORAGE = 'local'
     process.env.CITY_HERO_UPLOAD_DIR = path.join(tmp, 'media')
     process.env.JWT_ACCESS_SECRET = randomUUID()
     const mongo = spawn('mongod', ['--dbpath', tmp, '--port', String(port), '--bind_ip', '127.0.0.1', '--noauth', '--quiet'], { stdio: 'ignore' })

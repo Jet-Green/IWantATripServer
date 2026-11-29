@@ -1,12 +1,11 @@
-const path = require('node:path')
-const fs = require('node:fs/promises')
 const { randomUUID } = require('node:crypto')
 const sharp = require('sharp')
 const Hero = require('../models/city-hero-model')
 const Location = require('../models/location-model')
 const Version = require('../models/city-hero-version-model')
 const ApiError = require('../exceptions/api-error')
-const storageDir = path.resolve(process.env.CITY_HERO_UPLOAD_DIR || path.join(__dirname, '../uploads/city-hero'))
+const { createStorage, storageDir } = require('./city-hero-storage')
+const mediaStorage = createStorage()
 const fields = ['title', 'author', 'author_url', 'source_page', 'license', 'license_url', 'rights_note']
 const required = ['title', 'author', 'source_page', 'license', 'license_url']
 const fail = message => { throw ApiError.BadRequest(message) }
@@ -44,10 +43,6 @@ function validate(data, file) {
     return out
 }
 function serialize(doc) { return { ...doc.value, revision: doc.revision } }
-async function removeImage(url) {
-    if (!/^\/images\/city-hero\/[a-f0-9-]{36}\.webp$/.test(url || '')) return
-    await fs.unlink(path.join(storageDir, path.basename(url))).catch(() => {})
-}
 async function getAll() {
     const docs = await Hero.find({}).lean()
     return Object.fromEntries(docs.map(doc => [String(doc._id), serialize(doc)]))
@@ -108,9 +103,7 @@ async function mutate(id, operation) {
             if (!['jpeg', 'png', 'webp'].includes(metadata.format) || (metadata.pages || 1) > 1) fail('Unsupported image')
             buffer = await input.rotate().resize({ width: 3200, height: 2400, fit: 'inside', withoutEnlargement: true }).webp({ quality: 88 }).toBuffer()
         } catch { fail('Invalid or oversized image') }
-        await fs.mkdir(storageDir, { recursive: true })
-        newUrl = `/images/city-hero/${randomUUID()}.webp`
-        await fs.writeFile(path.join(storageDir, path.basename(newUrl)), buffer, { flag: 'wx' })
+        newUrl = await mediaStorage.upload(buffer)
     }
     const revision = randomUUID()
     const value = restored ? { ...restored.state } : action === 'reset' ? { deleted: true } : { ...(file || previous?.value.deleted ? {} : previous?.value), ...patch }
@@ -132,7 +125,7 @@ async function mutate(id, operation) {
             // A later writer archives our successful head before replacing it,
             // allowing a direct lookup to resolve a lost acknowledgement.
             if (await lookupVersion(id, current, revision)) return { ...value, revision }
-            if (newUrl && rejected) await removeImage(newUrl)
+            if (newUrl && rejected) await mediaStorage.removeRejected(newUrl)
         } catch { /* retain candidate file while the DB outcome is unknown */ }
         if (error.code === 11000) throw new ApiError(409, 'City hero changed; reload before saving')
         throw error
