@@ -10,6 +10,12 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 12 
 router.get('/', async (req, res, next) => {
     try { res.set('Cache-Control', 'no-store').json(await service.getAll()) } catch (error) { next(error) }
 })
+router.get('/:id/history', adminMiddleware, async (req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await service.history(req.params.id, req.query.before)) } catch (error) { next(error) }
+})
+router.post('/:id/restore', adminMiddleware, express.json({ limit: '16kb' }), async (req, res, next) => {
+    try { res.json(await service.restore(req.params.id, req.body)) } catch (error) { next(error) }
+})
 router.post('/:id', adminMiddleware, (req, res, next) => upload(req, res, error => {
     if (error) return next(ApiError.BadRequest(error.message))
     next()

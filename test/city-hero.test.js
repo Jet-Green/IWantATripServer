@@ -31,7 +31,9 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
     await mongoose.connect(`mongodb://127.0.0.1:${port}/city_hero_fixture`, { serverSelectionTimeoutMS: 15000 })
     const User = require('../models/user-model'), Location = require('../models/location-model'), Hero = require('../models/city-hero-model')
     const service = require('../service/city-hero-service')
+    const Version = require('../models/city-hero-version-model')
     await Hero.init()
+    await Version.init()
     const admin = await User.create({ email: 'admin@example.test', fullname: 'Fixture', password: 'fixture', roles: ['admin'] })
     const user = await User.create({ email: 'user@example.test', fullname: 'Fixture', password: 'fixture', roles: ['user'] })
     const city = await Location.create({ name: 'Fixture City', coordinates: [1, 2] }), id = String(city._id)
@@ -51,6 +53,14 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
             if (opts.image) body.set('image', new Blob([opts.image], { type: opts.type || 'image/png' }), 'fixture.png')
         } else if (data) { body = JSON.stringify(data); headers['content-type'] = 'application/json' }
         const response = await fetch(`${base}/location/city-hero${method === 'GET' ? '' : '/' + (opts.id || id)}`, { method, headers, body })
+        return { status: response.status, body: await response.json() }
+    }
+    const history = async (cityId = id, before, auth = token) => {
+        const response = await fetch(`${base}/location/city-hero/${cityId}/history${before ? '?before=' + before : ''}`, { headers: { authorization: `Bearer ${auth}` } })
+        return { status: response.status, body: await response.json() }
+    }
+    const restore = async (targetRevision, current = revision, cityId = id) => {
+        const response = await fetch(`${base}/location/city-hero/${cityId}/restore`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ revision: current, targetRevision }) })
         return { status: response.status, body: await response.json() }
     }
     const metadata = { title: 'Fixture photo', author: 'Fixture author', author_url: 'https://example.test/author', source_page: 'https://example.test/photo', license: 'CC BY 4.0', license_url: 'https://creativecommons.org/licenses/by/4.0/', rights_note: 'Fixture permission' }
@@ -113,15 +123,15 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
         revision = next.body.revision
         assert.equal((await request('GET')).body[id].author_url, '')
     })
-    await t.test('racing replacements: one winner, stale delete rejected, old file cleaned', async () => {
+    await t.test('racing replacements: one winner, stale delete rejected, archived files retained', async () => {
         const { author_url, rights_note, ...newMetadata } = metadata
         const results = await Promise.all([1, 2].map(i => request('POST', { revision, ...newMetadata, title: `Replacement ${i}` }, { image })))
         assert.deepEqual(results.map(r => r.status).sort(), [200, 409])
         const saved = results.find(r => r.status === 200).body
         assert.notEqual(saved.image_url, firstUrl)
         assert.equal(saved.author_url, undefined); assert.equal(saved.rights_note, undefined)
-        assert.equal((await fetch(base + firstUrl)).status, 404)
-        assert.equal((await fs.readdir(service.storageDir)).length, 1)
+        assert.equal((await fetch(base + firstUrl)).status, 200)
+        assert.equal((await fs.readdir(service.storageDir)).length, 3)
         assert.equal((await request('DELETE', { revision })).status, 409)
         revision = saved.revision
     })
@@ -138,7 +148,7 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
         const saved = (await request('GET')).body[id]
         assert.notEqual(saved.revision, revision)
         assert.equal((await fetch(base + saved.image_url)).status, 200)
-        assert.equal((await fs.readdir(service.storageDir)).length, 1)
+        assert.equal((await fs.readdir(service.storageDir)).length, 4)
         revision = saved.revision
 
     })
@@ -158,11 +168,162 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
     await t.test('delete tombstone prevents replay and ABA on recreation', async () => {
         const result = await request('DELETE', { revision })
         assert.equal(result.status, 200, JSON.stringify(result.body)); assert.equal(result.body.deleted, true)
-        assert.equal((await fs.readdir(service.storageDir)).length, 0)
+        assert.equal((await fs.readdir(service.storageDir)).length, 4)
         assert.deepEqual((await request('GET')).body[id], result.body)
         assert.equal((await request('DELETE', { revision })).status, 409)
         assert.equal((await request('POST', { revision: null, crop: { x: 1, y: 1 } })).status, 409)
         const recreated = await request('POST', { revision: result.body.revision, crop: { x: 5, y: 10 } })
         assert.equal(recreated.status, 200); assert.equal(recreated.body.deleted, undefined); assert.equal(recreated.body.image_url, undefined)
     })
+    await t.test('history authorization, snapshots, non-destructive restore, original and stale rejection', async () => {
+        assert.equal((await history(id, undefined, normal)).status, 401)
+        const listed = await history()
+        assert.equal(listed.status, 200)
+        const entries = listed.body.versions
+        assert.equal(listed.body.nextBefore, null)
+        assert.equal(listed.body.currentRevision, (await request('GET')).body[id].revision)
+        assert.deepEqual(entries.at(-1), { revision: 'original', createdAt: null, action: 'original', state: { deleted: true } })
+        const target = entries.find(v => v.state.image_url && v.state.rights_note === metadata.rights_note && v.state.crop)
+        const current = listed.body.currentRevision
+        const restored = await restore(target.revision, current)
+        assert.equal(restored.status, 200)
+        const { revision: oldRevision, ...snapshot } = target.state
+        const { revision: newRevision, ...actual } = restored.body
+        assert.notEqual(newRevision, oldRevision)
+        assert.deepEqual(actual, snapshot)
+        assert.equal((await fetch(base + actual.image_url)).status, 200)
+        assert.equal((await restore('original', current)).status, 409)
+        const updated = await history()
+        assert.equal(updated.body.versions[0].restoredFrom, target.revision)
+        assert.equal(updated.body.versions[0].action, 'restore')
+        const original = await restore('original', newRevision)
+        assert.equal(original.status, 200)
+        assert.equal(original.body.deleted, true)
+        assert.equal((await restore(randomUUID(), original.body.revision)).status, 404)
+        assert.equal((await history(id, 'invalid')).status, 400)
+        assert.equal((await history(id, randomUUID())).status, 400)
+        assert.equal((await history(id, 'original')).body.versions.length, 0)
+    })
+    await t.test('legacy snapshot migration, exclusive pagination and no per-city history limit', async () => {
+        const legacy = await Location.create({ name: 'Legacy fixture', coordinates: [3, 4] })
+        const legacyId = String(legacy._id), legacyRevision = randomUUID()
+        const state = { image_url: firstUrl, ...metadata, crop: { x: 12, y: 34, zoom: 2 }, mobile_crop: { x: 45, y: 67, zoom: 1 } }
+        await Hero.create({ _id: legacy._id, revision: legacyRevision, value: state })
+        const initial = await history(legacyId)
+        assert.equal(initial.body.versions[0].action, 'legacy')
+        let current = legacyRevision
+        for (let i = 0; i < 30; i++) {
+            const result = await request('POST', { revision: current, crop: { x: i, y: 50 } }, { id: legacyId })
+            assert.equal(result.status, 200)
+            current = result.body.revision
+        }
+        const first = await history(legacyId)
+        assert.equal(first.body.versions.length, 25)
+        assert.equal(first.body.nextBefore, first.body.versions.at(-1).revision)
+        const second = await history(legacyId, first.body.nextBefore)
+        assert.equal(second.body.versions.length, 7)
+        assert.equal(second.body.nextBefore, null)
+        assert.equal(new Set([...first.body.versions, ...second.body.versions].map(v => v.revision)).size, 32)
+        const back = await restore(legacyRevision, current, legacyId)
+        const { revision: ignored, ...restoredState } = back.body
+        assert.deepEqual(restoredState, state)
+    })
+    await t.test('unknown CAS failure does not archive a candidate revision or change head/history', async () => {
+        const current = (await request('GET')).body[id]
+        const before = await history()
+        const originalUpdate = Hero.findOneAndUpdate
+        Hero.findOneAndUpdate = () => ({ lean: async () => { throw new Error('fixture: DB unavailable before CAS') } })
+        try { assert.equal((await request('POST', { revision: current.revision, crop: { x: 1, y: 2 } })).status, 500) }
+        finally { Hero.findOneAndUpdate = originalUpdate }
+        assert.deepEqual((await history()).body, before.body)
+        assert.deepEqual((await request('GET')).body[id], current)
+        const staged = await Version.find({ action: 'save', 'state.crop.x': 1, 'state.crop.y': 2 }).lean()
+        assert.equal(staged.length, 0)
+    })
+
+    await t.test('snapshot persistence failure prevents a head update', async () => {
+        const previous = (await request('GET')).body[id]
+        await request('POST', { revision: previous.revision, crop: { x: 20, y: 21 } })
+        const current = (await request('GET')).body[id]
+        const originalCreate = Version.create
+        Version.create = async () => { throw new Error('fixture: snapshot storage unavailable') }
+        try { assert.equal((await request('POST', { revision: current.revision, crop: { x: 12, y: 13 } })).status, 500) }
+        finally { Version.create = originalCreate }
+        assert.deepEqual((await request('GET')).body[id], current)
+    })
+    await t.test('lost acknowledgement resolved after another successful writer has advanced head', async () => {
+        const current = (await request('GET')).body[id]
+        const originalUpdate = Hero.findOneAndUpdate
+        let intercept = true, newer
+        Hero.findOneAndUpdate = (...args) => ({ lean: async () => {
+            const saved = await originalUpdate.apply(Hero, args).lean()
+            if (intercept) {
+                intercept = false
+                newer = await service.save(id, { revision: saved.revision, crop: { x: 88, y: 99 } })
+                throw new Error('fixture: acknowledgement lost after next writer')
+            }
+            return saved
+        } })
+        let result
+        try { result = await request('POST', { revision: current.revision, crop: { x: 77, y: 66 } }) }
+        finally { Hero.findOneAndUpdate = originalUpdate }
+        assert.equal(result.status, 200)
+        assert.deepEqual(result.body.crop, { x: 77, y: 66, zoom: 1 })
+        assert.deepEqual((await request('GET')).body[id], newer)
+        assert.notEqual(result.body.revision, newer.revision)
+        assert.equal((await history()).body.versions[1].revision, result.body.revision)
+    })
+
+    await t.test('1000 versions use bounded indexed queries for every page and oldest restore', async () => {
+        const fixture = await Location.create({ name: 'Large history fixture', coordinates: [3, 4] })
+        const cityId = String(fixture._id), revisions = Array.from({ length: 1000 }, randomUUID)
+        const date = new Date()
+        await Version.insertMany(revisions.slice(0, -1).map((revision, i) => ({ _id: `${cityId}:${revision}`, cityId, sequence: i + 1, revision, parentRevision: i ? revisions[i - 1] : 'original', createdAt: date, action: 'save', state: { crop: { x: i % 100, y: 50, zoom: 1 } } })))
+        await Hero.create({ _id: fixture._id, revision: revisions.at(-1), value: { crop: { x: 99, y: 50, zoom: 1 } }, history: { sequence: 1000, parentRevision: revisions.at(-2), createdAt: date, action: 'save' } })
+        let queries = 0, cursor, all = []
+        mongoose.set('debug', () => { queries++ })
+        try {
+            do {
+                const result = await service.history(cityId, cursor)
+                all.push(...result.versions)
+                cursor = result.nextBefore
+            } while (cursor)
+            assert.equal(all.length, 1001)
+            assert.equal(new Set(all.map(v => v.revision)).size, 1001)
+            assert.ok(queries <= 165, `all pages: ${queries} queries`)
+            queries = 0
+            const restored = await service.restore(cityId, { revision: revisions.at(-1), targetRevision: revisions[0] })
+            assert.deepEqual(restored.crop, { x: 0, y: 50, zoom: 1 })
+            assert.ok(queries <= 6, `oldest restore: ${queries} queries`)
+        } finally { mongoose.set('debug', false) }
+    })
+    await t.test('history captures head consistently when a concurrent writer archives it', async () => {
+        const before = await service.history(id)
+        const originalRead = Hero.findById
+        let intercept = true
+        Hero.findById = (...args) => ({ lean: async () => {
+            const head = await originalRead.apply(Hero, args).lean()
+            if (intercept) {
+                intercept = false
+                await service.save(id, { revision: head.revision, crop: { x: 22, y: 33 } })
+            }
+            return head
+        } })
+        try { assert.deepEqual(await service.history(id), before) }
+        finally { Hero.findById = originalRead }
+    })
+    await t.test('unknown upload retains candidate file but never creates a candidate archive', async () => {
+        const current = (await request('GET')).body[id]
+        const files = await fs.readdir(service.storageDir)
+        const originalUpdate = Hero.findOneAndUpdate
+        Hero.findOneAndUpdate = () => ({ lean: async () => { throw new Error('fixture: unknown upload CAS outcome') } })
+        try { assert.equal((await request('POST', { revision: current.revision, ...metadata }, { image })).status, 500) }
+        finally { Hero.findOneAndUpdate = originalUpdate }
+        const after = await fs.readdir(service.storageDir)
+        assert.equal(after.length, files.length + 1)
+        const candidateUrl = '/images/city-hero/' + after.find(file => !files.includes(file))
+        assert.equal(await Version.countDocuments({ 'state.image_url': candidateUrl }), 0)
+        assert.deepEqual((await request('GET')).body[id], current)
+    })
+
 })
