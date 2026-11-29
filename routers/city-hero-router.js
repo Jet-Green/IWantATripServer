@@ -4,7 +4,9 @@ const multer = require('multer')
 const adminMiddleware = require('../middleware/admin-middleware')
 const ApiError = require('../exceptions/api-error')
 const service = require('../service/city-hero-service')
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 12 * 1024 * 1024, files: 1, fields: 1, fieldSize: 16384, parts: 3 } }).single('image')
+// Busboy emits its limit event at equality: reserve one byte/part and enforce
+// the inclusive 12 MiB payload ceiling again in the service.
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 12 * 1024 * 1024 + 1, files: 1, fields: 1, fieldSize: 16384, parts: 3 } }).single('image')
 router.get('/', async (req, res, next) => {
     try { res.set('Cache-Control', 'no-store').json(await service.getAll()) } catch (error) { next(error) }
 })

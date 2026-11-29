@@ -19,7 +19,10 @@ function validate(data, file) {
         if (data[key] === undefined) continue
         if (typeof data[key] !== 'string' || data[key].length > (key === 'rights_note' ? 1500 : 2000)) fail(`Invalid ${key}`)
         const value = data[key].trim()
-        if (!value) continue
+        if (!value) {
+            if (['author_url', 'rights_note'].includes(key)) out[key] = ''
+            continue
+        }
         if (key.endsWith('_url') || key === 'source_page') {
             let url
             try { url = new URL(value) } catch { fail(`Invalid ${key}`) }
@@ -60,6 +63,7 @@ async function save(id, data, file, deleting = false) {
     if ((previous?.revision || null) !== data.revision) throw new ApiError(409, 'City hero changed; reload before saving')
     let newUrl
     if (file) {
+        if (file.buffer.length > 12 * 1024 * 1024) fail('File too large')
         if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) fail('Supported images: JPEG, PNG, WebP')
         let buffer
         try {

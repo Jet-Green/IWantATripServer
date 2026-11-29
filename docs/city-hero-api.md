@@ -10,7 +10,7 @@ The POST response is the saved partial override, including its new UUID `revisio
 
 Metadata fields: `title`, `author`, `author_url`, `source_page`, `license`, `license_url`, `rights_note` (public text, maximum 1500 characters; other text at most 2000). `crop` and `mobile_crop` each contain numeric `x`, `y` in 0..100 and optional numeric `zoom` in 1..3 (default 1). Unknown fields, wrong types and invalid values return 400. URLs must be HTTP(S), without embedded credentials; the server does not fetch submitted URLs.
 
-Crop-only overrides need no file or metadata. Clients merge their bundled record with the partial override. Empty strings do not overwrite existing values. A replacement file requires a fresh nonempty title, author, source_page, license and license_url; optional old attribution and rights_note are removed on replacement. New images do not inherit old metadata.
+Crop-only overrides need no file or metadata. Clients merge their bundled record with the partial override. Omitted metadata preserves existing values. Explicit empty strings for `author_url` and `rights_note` clear those fields, including inherited bundled values; clients must retain these empty override values during merging. Empty strings for required attribution fields do not overwrite existing values. A replacement file requires a fresh nonempty title, author, source_page, license and license_url; optional old attribution and rights_note are removed on replacement. New images do not inherit old metadata.
 
 Image input: maximum 12 MiB, JPEG/PNG/WebP only, maximum 40 million decoded pixels, single frame. Sharp decodes and re-encodes as WebP, strips metadata, normalizes orientation and bounds output to 3200x2400 without enlargement. Each file receives a unique UUID name, returned as `/images/city-hero/<uuid>.webp`. URLs are same-origin absolute paths. Files are served immutable; cache-busting is by new filename.
 
@@ -28,7 +28,7 @@ npm run test:city-hero
 
 The test creates its own temporary database directory, launches a separate MongoDB on a random localhost port, starts real Express routes, signs fixture JWTs and inserts synthetic users/cities. It never loads any env file, uses no production database, sends no mail/payment requests, and removes fixtures on completion.
 
-Verified through actual HTTP and temporary MongoDB: public GET, database-backed admin role and role revocation; partial crop-only writes/default zoom; malformed JSON/ID/URL/crop/file size/type validation; upload/decode/static media; empty metadata preservation; concurrent image replacement and cleanup; lost MongoDB acknowledgement recovery; delete/tombstone/replay rejection/recreation. Tests inject one lost acknowledgement after a real committed MongoDB write. Production behavior and production persistence configuration remain unverified.
+Verified through actual HTTP and temporary MongoDB: public GET, database-backed admin role and role revocation; partial crop-only writes/default zoom; malformed JSON/ID/URL/crop/file size/type validation; upload/decode/static media; required empty metadata preservation, explicit optional field clearing (also bundled), exact 12 MiB multipart acceptance and oversized rejection; concurrent image replacement and cleanup; lost MongoDB acknowledgement recovery; delete/tombstone/replay rejection/recreation. Tests inject one lost acknowledgement after a real committed MongoDB write. Production behavior and production persistence configuration remain unverified.
 
 ## Existing isolated browser preview
 

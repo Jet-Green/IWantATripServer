@@ -93,6 +93,26 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
         assert.equal(edit.body.title, metadata.title); assert.equal(edit.body.image_url, firstUrl)
         revision = edit.body.revision
     })
+    await t.test('exact 12 MiB valid image plus JSON accepted at multipart boundary', async () => {
+        const padded = Buffer.alloc(12 * 1024 * 1024)
+        image.copy(padded)
+        const result = await request('POST', { revision, ...metadata }, { image: padded })
+        assert.equal(result.status, 200, JSON.stringify(result.body))
+        revision = result.body.revision; firstUrl = result.body.image_url
+        assert.equal((await fetch(base + firstUrl)).status, 200)
+    })
+    await t.test('explicit optional empties clear inherited values; omission and required empties preserve', async () => {
+        const result = await request('POST', { revision, author_url: '', rights_note: '', title: '' })
+        assert.equal(result.status, 200)
+        assert.equal(result.body.author_url, ''); assert.equal(result.body.rights_note, '')
+        assert.equal(result.body.title, metadata.title)
+        revision = result.body.revision
+        assert.equal((await Hero.findById(id)).value.author_url, '')
+        const next = await request('POST', { revision, crop: { x: 20, y: 30 } })
+        assert.equal(next.body.author_url, ''); assert.equal(next.body.rights_note, '')
+        revision = next.body.revision
+        assert.equal((await request('GET')).body[id].author_url, '')
+    })
     await t.test('racing replacements: one winner, stale delete rejected, old file cleaned', async () => {
         const { author_url, rights_note, ...newMetadata } = metadata
         const results = await Promise.all([1, 2].map(i => request('POST', { revision, ...newMetadata, title: `Replacement ${i}` }, { image })))
@@ -121,6 +141,13 @@ test('city hero real API, authorization, media and concurrency', { timeout: 6000
         assert.equal((await fs.readdir(service.storageDir)).length, 1)
         revision = saved.revision
 
+    })
+    await t.test('bundled override may explicitly clear inherited optional attribution', async () => {
+        const bundled = await Location.create({ name: 'Bundled fixture', coordinates: [3, 4] })
+        const result = await request('POST', { revision: null, author_url: '', rights_note: '', crop: { x: 50, y: 50 } }, { id: String(bundled._id) })
+        assert.equal(result.status, 200)
+        assert.equal(result.body.author_url, ''); assert.equal(result.body.rights_note, '')
+        assert.equal(result.body.image_url, undefined)
     })
     await t.test('concurrent first creation uses unique location key', async () => {
         const second = await Location.create({ name: 'Second fixture', coordinates: [3, 4] })
