@@ -95,6 +95,10 @@ app.get(/^\/assets\/index\..+\.js$/, (req, res) => {
 app.use('/favicon.ico', express.static(path.join(__dirname, 'dist/favicon.ico')));
 
 
+// Public media/API must precede the SPA fallback.
+app.use('/images/city-hero', express.static(require('./service/city-hero-service').storageDir, { immutable: true, maxAge: '1y' }));
+app.use('/location/city-hero', require('./routers/city-hero-router'));
+
 // Playwright и SPA fallback
 app.use(playwrightMiddleware);
 

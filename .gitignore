@@ -21,3 +21,6 @@ node_modules
 *.njsproj
 *.sln
 *.sw?
+
+# Local city hero media is persistent runtime data
+uploads/city-hero/

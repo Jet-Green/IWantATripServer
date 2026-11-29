@@ -1,0 +1,24 @@
+const router = require('express').Router()
+const express = require('express')
+const multer = require('multer')
+const adminMiddleware = require('../middleware/admin-middleware')
+const ApiError = require('../exceptions/api-error')
+const service = require('../service/city-hero-service')
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 12 * 1024 * 1024, files: 1, fields: 1, fieldSize: 16384, parts: 3 } }).single('image')
+router.get('/', async (req, res, next) => {
+    try { res.set('Cache-Control', 'no-store').json(await service.getAll()) } catch (error) { next(error) }
+})
+router.post('/:id', adminMiddleware, (req, res, next) => upload(req, res, error => {
+    if (error) return next(ApiError.BadRequest(error.message))
+    next()
+}), async (req, res, next) => {
+    try {
+        let data
+        try { data = JSON.parse(req.body.data) } catch { throw ApiError.BadRequest('data must contain valid JSON') }
+        res.json(await service.save(req.params.id, data, req.file))
+    } catch (error) { next(error) }
+})
+router.delete('/:id', adminMiddleware, express.json({ limit: '16kb' }), async (req, res, next) => {
+    try { res.json(await service.save(req.params.id, req.body, null, true)) } catch (error) { next(error) }
+})
+module.exports = router
