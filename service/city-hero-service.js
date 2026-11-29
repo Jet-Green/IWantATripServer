@@ -89,6 +89,8 @@ async function mutate(id, operation) {
     if ((previous?.revision || null) !== data.revision) throw new ApiError(409, 'City hero changed; reload before saving')
     const restored = action === 'restore' ? await lookupVersion(id, previous, targetRevision) : null
     if (action === 'restore' && !restored) throw ApiError.NotFound('City hero version not found')
+    const visibility = action === 'hide' || action === 'show'
+    if (visibility && Boolean(previous?.value.hidden) === (action === 'hide')) return previous ? serialize(previous) : { revision: null }
     // Archive only an observed successful head. Losing operations cannot insert
     // a candidate revision into history. Failure here precedes file creation.
     await archiveHead(id, previous)
@@ -106,7 +108,15 @@ async function mutate(id, operation) {
         newUrl = await mediaStorage.upload(buffer)
     }
     const revision = randomUUID()
-    const value = restored ? { ...restored.state } : action === 'reset' ? { deleted: true } : { ...(file || previous?.value.deleted ? {} : previous?.value), ...patch }
+    const hidden = previous?.value.hidden === true ? { hidden: true } : {}
+    let value
+    if (restored) value = { ...restored.state }
+    else if (visibility) {
+        value = { ...(previous?.value || { deleted: true }) }
+        if (action === 'hide') value.hidden = true
+        else delete value.hidden
+    } else if (action === 'reset') value = { deleted: true, ...hidden }
+    else value = { ...(file || previous?.value.deleted ? {} : previous?.value), ...patch, ...hidden }
     if (newUrl) value.image_url = newUrl
     const history = { sequence: headEntry(previous).sequence + 1,
         parentRevision: previous?.revision || 'original', createdAt: new Date(), action,
@@ -163,4 +173,8 @@ async function restore(id, data) {
     if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).some(key => !['revision', 'targetRevision'].includes(key)) || !(data.targetRevision === 'original' || validRevision(data.targetRevision))) fail('Invalid restore request')
     return mutate(id, { data: { revision: data.revision }, action: 'restore', targetRevision: data.targetRevision })
 }
-module.exports = { getAll, save, history, restore, storageDir }
+async function setVisibility(id, data) {
+    if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).some(key => !['revision', 'hidden'].includes(key)) || typeof data.hidden !== 'boolean') fail('Visibility requires hidden boolean and revision')
+    return mutate(id, { data: { revision: data.revision }, action: data.hidden ? 'hide' : 'show' })
+}
+module.exports = { getAll, save, history, restore, setVisibility, storageDir }
