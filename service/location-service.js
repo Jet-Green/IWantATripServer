@@ -12,6 +12,8 @@ module.exports = {
         )
     },
     async createLocation(loc) {
+        // Public city selection must never be an alternate editor for admin copy.
+        loc = { ...loc, summary: '' }
         loc.coordinates = [Number(loc.coordinates[0]), Number(loc.coordinates[1])]
 
         // Сначала ищем по названию: DaData время от времени меняет точность

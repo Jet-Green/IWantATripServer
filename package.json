@@ -8,6 +8,7 @@
     "dev": "nodemon index.js development",
     "production": "nodemon index.js production",
     "test:city-hero": "node --test test/city-hero.test.js test/city-hero-storage.test.js",
+    "test:city-summary": "node --test test/city-summary.test.js",
     "publish:city-hero-defaults": "node scripts/publish-city-hero-defaults.js"
   },
   "keywords": [],
