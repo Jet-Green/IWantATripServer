@@ -5,7 +5,7 @@ const logger = require('../logger.js');
 module.exports = {
     async getAll(req, res, next) {
         try {
-            return res.json(await LocationService.findMany())
+            return res.set('Cache-Control', 'no-store').json(await LocationService.findMany())
         } catch (error) {
             next(error)
         }
