@@ -1104,68 +1104,73 @@ module.exports = {
     if (!found) return null;
     return module.exports.getTripById(found._id);
   },
-  async createdTripsInfo(_id, query, search, page = 1) {
+  async createdTripsInfo(_id, query = {}, search = '', page = 1) {
     const limit = 15;
-    let result = [];
-    let tripsIdArray = [];
-
-    await UserModel.findById(_id, { trips: 1 }).then(data => {
-      tripsIdArray = data?.trips || [];
-    });
-
-    if (!tripsIdArray.length) return { result, currentPage: page };
-
-    const regex = search?.trim() ? new RegExp(search.trim(), "i") : null;
-
-
-    while (result.length < limit) {
-      const skip = (page - 1) * limit;
-
-      const cursorBase = TripModel.find(
-        { _id: { $in: tripsIdArray }, ...query }, // Основной запрос  
-      )
-        .sort({ start: 1 })
-        .populate("parent")
-        .populate("calculator")
-        .skip(skip)
-        .limit(limit)
-        .cursor();
-
-      let hasMoreData = false;
-
-      for (
-        let trip = await cursorBase.next();
-        trip != null;
-        trip = await cursorBase.next()
-      ) {
-        hasMoreData = true;
-
-        if (trip.parent) {
-
-          if (regex && !regex.test(trip.parent.name)) continue; // Фильтруем сразу
-
-          trip.name = trip.parent.name;
-          trip.description = trip.parent.description;
-          trip.tripRoute = trip.parent.tripRoute;
-          trip.tripType = trip.parent.tripType;
-          trip.startLocation = trip.parent.startLocation;
-          trip.partner = trip.parent.partner;
-          trip.offer = trip.parent.offer;
-        }
-
-        if (regex && !regex.test(trip.name)) continue;
-        result.push(trip);
-
-        if (result.length >= limit) break;
-      }
-
-      if (!hasMoreData) break;
-      page++;
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger((page - 1) * limit)) {
+      throw ApiError.BadRequest('Некорректная страница');
+    }
+    if (!query || typeof query !== 'object' || Array.isArray(query) || typeof search !== 'string') {
+      throw ApiError.BadRequest('Некорректные параметры поиска');
     }
 
-    return { result, currentPage: page };
-  },
+    const user = await UserModel.findById(_id, { trips: 1 });
+    const tripsIdArray = user?.trips || [];
+    if (!tripsIdArray.length) return { result: [], currentPage: page, hasMore: false };
 
+    // Keep ownership outside the client filter: query._id must never replace it.
+    const filter = { $and: [{ _id: { $in: tripsIdArray } }, query] };
+    const skip = (page - 1) * limit;
+    let rows;
+    let hasMore;
+    const searchText = search.trim();
+    if (searchText) {
+      const regex = new RegExp(searchText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+      // Aggregations do not cast query values. Reuse Mongoose's normal query
+      // casting for ObjectIds, timestamps and the existing cabinet tab filters.
+      const castFilter = TripModel.find(filter).cast(TripModel);
+      const matches = await TripModel.aggregate([
+        { $match: castFilter },
+        { $lookup: {
+          from: TripModel.collection.name,
+          localField: 'parent',
+          foreignField: '_id',
+          pipeline: [{ $project: { name: 1 } }],
+          as: 'visibleParent',
+        } },
+        { $match: { $expr: { $regexMatch: {
+          input: { $cond: [
+            { $gt: [{ $size: '$visibleParent' }, 0] },
+            { $ifNull: [{ $arrayElemAt: ['$visibleParent.name', 0] }, ''] },
+            { $ifNull: ['$name', ''] },
+          ] },
+          regex,
+        } } } },
+        { $sort: { start: 1, _id: 1 } },
+        { $skip: skip },
+        { $limit: limit + 1 },
+        { $project: { _id: 1 } },
+      ]);
+      // Only hydrate the visible page, retaining the usual document response
+      // and batched parent/calculator population instead of per-trip queries.
+      rows = matches.length ? await TripModel.find({
+        $and: [filter, { _id: { $in: matches.slice(0, limit).map(trip => trip._id) } }],
+      }).sort({ start: 1, _id: 1 }).populate('parent').populate('calculator') : [];
+      hasMore = matches.length > limit;
+    } else {
+      rows = await TripModel.find(filter).sort({ start: 1, _id: 1 })
+        .skip(skip).limit(limit + 1).populate('parent').populate('calculator');
+      hasMore = rows.length > limit;
+    }
+    const result = rows.slice(0, limit);
+    for (const trip of result) {
+      if (trip.parent) {
+        for (const field of ['name', 'description', 'tripRoute', 'tripType', 'startLocation', 'partner', 'offer']) {
+          trip[field] = trip.parent[field];
+        }
+      }
+    }
+    return { result, currentPage: page, hasMore };
+  },
 
   async updateBillsTourists({ _id, touristsList }) {
     // console.log(_id, touristsList)
