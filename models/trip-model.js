@@ -132,4 +132,5 @@ const TripSchema = new Schema({
     },
 })
 TripSchema.index({ start: 1 });
+TripSchema.index({ author: 1, start: 1, _id: 1 });
 module.exports = model('Trip', TripSchema);

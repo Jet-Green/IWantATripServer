@@ -1114,11 +1114,17 @@ module.exports = {
     }
 
     const user = await UserModel.findById(_id, { trips: 1 });
-    const tripsIdArray = user?.trips || [];
-    if (!tripsIdArray.length) return { result: [], currentPage: page, hasMore: false };
+    if (!user) return { result: [], currentPage: page, hasMore: false };
+    const tripsIdArray = user.trips || [];
 
-    // Keep ownership outside the client filter: query._id must never replace it.
-    const filter = { $and: [{ _id: { $in: tripsIdArray } }, query] };
+    // Creation persists author before the separate legacy User.trips update.
+    // Retain explicit links (including trips authored by someone else), while
+    // recovering the author's trips when that second update never completed.
+    // Keep this boundary outside query so client filters can only narrow it.
+    const filter = { $and: [
+      { $or: [{ author: user._id }, { _id: { $in: tripsIdArray } }] },
+      query,
+    ] };
     const skip = (page - 1) * limit;
     let rows;
     let hasMore;

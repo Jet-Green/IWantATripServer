@@ -167,4 +167,58 @@ test('created trips: logical pages through HTTP/JWT and isolated MongoDB', { tim
         const noTrips = await service.createdTripsInfo(other._id, {}, '', 100)
         assert.deepEqual(noTrips, { result: [], currentPage: 100, hasMore: false })
     })
+
+    await t.test('recover authored departures without legacy links, preserve shared links and account isolation', async () => {
+        await User.updateOne({ _id: user._id }, { trips: [] })
+        const now = Date.now()
+        const active = { isModerated: true, start: { $gte: now } }
+        const authored = []
+        for (let i = 0; i < 16; i++) {
+            authored.push(await service.insertOne({ name: 'Recovery departure', author: user._id, start: now + i, end: now + i + 1, isModerated: true }))
+        }
+        const parent = await service.insertOne({ name: 'Recovery parent', author: user._id, start: 0, end: 1, isModerated: true })
+        const [childId] = await service.createManyByDates({ parentId: parent._id, dates: [{ author: user._id, start: now + 30, end: now + 31 }] })
+        const child = await Trip.findById(childId)
+        const foreign = await service.insertOne({ name: 'Recovery foreign', author: other._id, start: now + 32, end: now + 33, isModerated: true })
+        assert.deepEqual((await User.findById(user._id)).trips, [])
+
+        for (const search of ['', 'recovery']) {
+            const first = (await request({ query: active, search })).body
+            const second = (await request({ query: active, search, page: 2 })).body
+            assert.deepEqual([...ids(first.result), ...ids(second.result)], ids([...authored, child]))
+            assert.equal(first.hasMore, true)
+            assert.equal(second.hasMore, false)
+            assert.equal(second.currentPage, 2)
+            assert.equal(second.result[1].name, parent.name)
+            // Client-supplied author/_id filters must not grant access.
+            assert.deepEqual((await request({ query: { author: String(other._id) }, search })).body.result, [])
+            assert.deepEqual((await request({ query: { _id: String(foreign._id) }, search })).body.result, [])
+        }
+        const shared = await service.insertOne({ name: 'Recovery shared', author: other._id, start: now + 31, end: now + 32, isModerated: true })
+        // String IDs are the historical User.trips representation; duplicates
+        // between an explicit link and author must still produce only one row.
+        const links = [String(shared._id), String(authored[0]._id)]
+        await User.updateOne({ _id: user._id }, { trips: links })
+        for (const search of ['', 'recovery']) {
+            const first = (await request({ query: active, search })).body
+            const second = (await request({ query: active, search, page: 2 })).body
+            assert.deepEqual([...ids(first.result), ...ids(second.result)], ids([...authored, child, shared]))
+        }
+        assert.deepEqual((await User.findById(user._id)).trips, links)
+        const otherToken = jwt.sign({ _id: String(other._id) }, process.env.JWT_ACCESS_SECRET)
+        const others = (await request({ _id: String(other._id), search: 'recovery', query: active }, otherToken)).body
+        assert.deepEqual(ids(others.result), ids([shared, foreign]))
+
+        // A signed token for a deleted account must not expose orphaned trips.
+        const absentId = new mongoose.Types.ObjectId()
+        await Trip.create({ name: 'Recovery orphan', author: absentId, start: now, isModerated: true })
+        const absentToken = jwt.sign({ _id: String(absentId) }, process.env.JWT_ACCESS_SECRET)
+        for (const search of ['', 'recovery']) {
+            assert.deepEqual((await request({ _id: String(absentId), query: active, search }, absentToken)).body,
+                { result: [], currentPage: 1, hasMore: false })
+        }
+        await Trip.deleteOne({ _id: authored[0]._id })
+        const afterDelete = await service.createdTripsInfo(user._id, active, 'recovery', 1)
+        assert.ok(!ids(afterDelete.result).includes(String(authored[0]._id)))
+    })
 })
