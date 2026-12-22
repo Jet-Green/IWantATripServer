@@ -5,6 +5,7 @@ const GuideElementModel = require('../models/guide-element-model')
 const TokenModel = require('../models/token-model')
 const UserModel = require('../models/user-model')
 const TripModel = require('../models/trip-model')
+const ApiError = require('../exceptions/api-error')
 
 module.exports = {
     deleteTripType(name) {
@@ -140,19 +141,25 @@ module.exports = {
         }
         return 'ok'
     },
-    addTripRegion(tripRegion) {
-        return AppStateModel.updateOne({}, { $push: { tripRegions: tripRegion } })
+    async addTripRegion(tripRegion) {
+        const normalized = String(tripRegion ?? '').trim()
+        if (normalized.length < 3 || normalized.length > 35) {
+            throw ApiError.BadRequest('Название региона должно быть от 3 до 35 символов')
+        }
+
+        const appState = await AppStateModel.findOne({})
+        const normalizedKey = normalized.toLocaleLowerCase('ru')
+        const exists = (appState?.tripRegions || []).some(
+            (region) => String(region ?? '').trim().toLocaleLowerCase('ru') === normalizedKey
+        )
+        if (exists) {
+            throw ApiError.BadRequest(`Регион "${normalized}" уже существует`)
+        }
+
+        return AppStateModel.updateOne({}, { $push: { tripRegions: normalized } })
     },
     async deleteTripRegion(tripRegion) {
-        let appStateFromDb = await AppStateModel.findOne({})
-        for (let i = 0; i < appStateFromDb.tripRegions.length; i++) {
-            if (appStateFromDb.tripRegions[i] == tripRegion) {
-                appStateFromDb.tripRegions.splice(i, 1)
-            }
-        }
-        
-        appStateFromDb.markModified('tripRegions')
-        return appStateFromDb.save()
+        return AppStateModel.findOneAndUpdate({}, { $pull: { tripRegions: tripRegion } }, { new: true })
     },
 
     deletePlaceCategory(category) {
